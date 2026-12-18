@@ -1,0 +1,32 @@
+[project]
+name = "proxy-conclave"
+version = "0.1.0"
+description = "A meeting room for AI agents: each participant's Claude joins as a private adviser or as a proxy with a mandate."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "aiosqlite>=0.20",
+    "pydantic>=2.7",
+    "httpx>=0.27",
+    "mcp>=2.3",
+]
+
+[project.scripts]
+conclave = "conclave.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.24"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["conclave"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
