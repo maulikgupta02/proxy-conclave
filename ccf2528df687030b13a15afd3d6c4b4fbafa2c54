@@ -1,0 +1,49 @@
+pyproject.toml
+  7c7151a3f313a157 1-13,15-31
+CONTRIBUTING.md
+  7c7151a3f313a157 1-12
+conclave/server.py
+  7c7151a3f313a157 1-228
+conclave/cli.py
+  7c7151a3f313a157 1-24
+conclave/models.py
+  7c7151a3f313a157 1-64
+conclave/guard.py
+  7c7151a3f313a157 1-60
+README.md
+  7c7151a3f313a157 1-110
+docs/architecture.md
+  7c7151a3f313a157 1-49
+tests/test_guard.py
+  7c7151a3f313a157 1-24
+conclave/mcp_server.py
+  7c7151a3f313a157 1-9,12,14,16-110,112
+conclave/web/index.html
+  7c7151a3f313a157 1-174
+conclave/__init__.py
+  7c7151a3f313a157 1
+tests/test_room.py
+  7c7151a3f313a157 1-122
+conclave/store.py
+  7c7151a3f313a157 1-193
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.1.15",
+  "base_commit_sha": "ccf2528df687030b13a15afd3d6c4b4fbafa2c54",
+  "prompts": {
+    "7c7151a3f313a157": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8f4bb13e-7c57-43a0-a1a1-939dbebe4d40",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Maulik Gupta <guptamaulik16@gmail.com>",
+      "messages": [],
+      "total_additions": 1201,
+      "total_deletions": 0,
+      "accepted_lines": 1198,
+      "overriden_lines": 3
+    }
+  }
+}
