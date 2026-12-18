@@ -6,7 +6,7 @@
 <title>proxy-conclave</title>
 <style>
   :root { --bg:#f6f5f1; --ink:#1d1c1a; --mute:#6b6862; --line:#dedbd3; --card:#fff;
-          --human:#1f5fbf; --proxy:#8a3fb3; --adviser:#2f7d4f; --system:#8a8478; --warn:#b5531c; }
+          --human:#1f5fbf; --proxy:#8a3fb3; --adviser:#2f7d4f; --external:#b07a12; --system:#8a8478; --warn:#b5531c; }
   * { box-sizing:border-box; }
   body { margin:0; font:15px/1.5 system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--ink); }
   header { padding:14px 24px; border-bottom:1px solid var(--line); display:flex; gap:16px; align-items:baseline; }
@@ -28,6 +28,7 @@
   .ev.human { border-color:var(--human); } .ev.human .who { color:var(--human); }
   .ev.proxy { border-color:var(--proxy); } .ev.proxy .who { color:var(--proxy); }
   .ev.adviser { border-color:var(--adviser); } .ev.adviser .who { color:var(--adviser); }
+  .ev.external { border-color:var(--external); } .ev.external .who { color:var(--external); }
   .ev.system { border-color:var(--system); color:var(--mute); font-size:13px; background:transparent; }
   .ev.private { background:#fff7ec; }
   .tag { font-size:11px; border:1px solid currentColor; border-radius:99px; padding:0 6px; margin-left:6px; font-weight:500; }
@@ -103,6 +104,21 @@ async function room(token) {
   const feed = h("div", { class: "feed" });
   const seatsBox = h("div");
   const approvalsBox = h("div");
+  const bridgesBox = h("div");
+  const renderBridges = async () => {
+    const list = await api("GET", "/bridges", null, token);
+    bridgesBox.replaceChildren(...(list.length ? list.map(b => h("div", { class: "seat" },
+      h("span", { title: b.meeting_url }, b.provider + " call"),
+      b.seat_id === me.seat.id ? h("button", { class: "small ghost", onclick: async () => {
+        await api("DELETE", "/bridges/" + b.id, null, token); renderBridges(); } }, "Disconnect") : h("span", { class: "mute" }, "connected")))
+      : [h("div", { class: "mute" }, "No call connected.")]));
+  };
+  const meetUrl = h("input", { placeholder: "Google Meet / Zoom / Teams link" });
+  const callBox = h("div", { class: "card" }, h("h3", {}, "Connect a call"),
+    h("div", { class: "mute" }, "Sends a bot into the call. Speech and chat there appear here, and room messages go to the call chat."),
+    h("div", { class: "row" }, meetUrl, h("button", { onclick: async () => {
+      try { await api("POST", "/bridges", { provider: "recall", meeting_url: meetUrl.value.trim() }, token); meetUrl.value = ""; renderBridges(); }
+      catch (e) { alert(e.message); } } }, "Connect")), bridgesBox);
 
   const renderSeats = async () => {
     const r = await api("GET", "/rooms/" + me.room.id);
@@ -125,7 +141,8 @@ async function room(token) {
   };
   const add = (e) => {
     const priv = e.visibility !== "room";
-    const label = e.author === "system" ? "" : `${names[e.seat_id] || "?"} · ${e.author}`;
+    const label = e.author === "system" ? "" : e.author === "external"
+      ? `${e.meta?.speaker || "?"} · in the call (${e.meta?.via || ""})` : `${names[e.seat_id] || "?"} · ${e.author}`;
     const el = h("div", { class: `ev ${e.author}${priv ? " private" : ""}` },
       label ? h("div", { class: "who" }, label, priv ? h("span", { class: "tag" }, e.kind === "approval_request" ? "awaiting you" : "private") : "",
         e.meta?.approved_by_owner ? h("span", { class: "tag" }, "owner-approved") : "") : "",
@@ -133,6 +150,7 @@ async function room(token) {
     feed.append(el); feed.scrollTop = feed.scrollHeight;
     if (e.kind === "join" || e.kind === "mode_change") renderSeats();
     if (e.kind === "approval_request") renderApprovals();
+    if (e.kind === "notice" && e.visibility === "room") renderBridges();
   };
 
   const input = h("input", { placeholder: "Say something to the room" });
@@ -154,9 +172,9 @@ async function room(token) {
       h("div", { class: "card" }, h("h3", {}, "Your seat: ", me.seat.name), h("label", {}, "Agent role"), modeSel,
         h("div", { class: "mute", style: "margin-top:8px" }, "Invite link: " + location.origin + "/#room=" + me.room.id)),
       h("div", { class: "card" }, h("h3", {}, "Waiting for your approval"), approvalsBox),
-      h("div", { class: "card" }, h("h3", {}, "Seats"), seatsBox), agentBox)));
+      h("div", { class: "card" }, h("h3", {}, "Seats"), seatsBox), callBox, agentBox)));
 
-  await renderSeats(); await renderApprovals();
+  await renderSeats(); await renderApprovals(); await renderBridges();
   let last = 0;
   const connect = () => {
     const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws?token=${encodeURIComponent(token)}&after=${last}`);

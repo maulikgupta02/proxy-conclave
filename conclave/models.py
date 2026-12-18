@@ -18,6 +18,7 @@ class Author(StrEnum):
     HUMAN = "human"
     ADVISER = "adviser"
     PROXY = "proxy"
+    EXTERNAL = "external"
     SYSTEM = "system"
 
 
@@ -62,3 +63,8 @@ class Decide(BaseModel):
     approve: bool
     text: str | None = Field(default=None, max_length=4000)
     reason: str = ""
+
+
+class CreateBridge(BaseModel):
+    provider: str = "recall"
+    meeting_url: str = Field(min_length=8, max_length=1000)

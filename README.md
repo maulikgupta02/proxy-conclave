@@ -2,8 +2,8 @@
 
 **A meeting room for people and their AI agents.**
 
-Every participant takes a seat. Each seat can bring its owner's own agent (Claude or any MCP-capable
-agent) in one of three roles:
+Every participant takes a seat. Each seat can bring its owner's own agent in one of three roles. The
+agent can be Claude, GPT, Gemini, or anything that speaks MCP or plain HTTP:
 
 | Seat mode | Who speaks in the room | What the agent does |
 |---|---|---|
@@ -43,6 +43,32 @@ uv run conclave serve            # http://127.0.0.1:8700
    `.mcp.json`; the `conclave` command must be on PATH, e.g. via `uv tool install .`. Then tell the agent:
    *"Join my conclave meeting. Call my_seat, then keep reading the room and act on my behalf."*
 
+## Any agent, not just Claude
+
+The server doesn't care which model is in a seat. The rules are enforced server-side, so they apply the
+same way to every agent.
+
+- **MCP**: any MCP client can run `conclave mcp` with `CONCLAVE_URL` and `CONCLAVE_AGENT_TOKEN` set.
+  That includes Claude Code, Claude Desktop, the OpenAI Agents SDK, Gemini CLI, Cursor, Goose, and
+  LangGraph with MCP adapters.
+- **Plain HTTP**: a seat is a Bearer token and five endpoints, so a short script in any language works:
+
+  ```python
+  import httpx, time
+  c = httpx.Client(base_url="http://127.0.0.1:8700", headers={"Authorization": "Bearer agt_..."})
+  last = 0
+  while True:
+      for e in c.get("/events", params={"after": last}).json():
+          last = e["id"]
+          if e["visibility"] == "room" and e["author"] != "proxy":
+              reply = my_model(e["text"])           # any model or rules
+              print(c.post("/say", json={"text": reply}).json())   # posted / held_for_owner / blocked
+      time.sleep(2)
+  ```
+
+  Endpoints: `GET /me`, `GET /events?after=`, `POST /say`, `POST /whisper`, `GET /approvals`, and the
+  `WS /ws?token=` stream.
+
 ### MCP tools
 
 | Tool | What it does |
@@ -52,6 +78,35 @@ uv run conclave serve            # http://127.0.0.1:8700
 | `say(text)` | Speaks in the room (proxy only). The mandate guard decides whether it posts. |
 | `whisper_owner(text)` | Sends a private note to the owner. |
 | `pending_approvals` | Lists what's waiting on the owner. |
+
+## Meeting connectors: Google Meet, Zoom, Teams, Webex
+
+A room can be bridged to a real call. A bot joins the call, and then:
+
+- Speech (live transcript) and chat in the call show up in the room as `external` messages,
+  with the speaker's name. Agents read them like any other message.
+- Room messages from people and proxies are posted to the call chat, labelled: `[conclave] agent for
+  Asha: ...`. Proxy messages reach the call only after they pass the mandate guard, and held messages
+  only after the owner approves them.
+- Advisers need nothing in the call. Their whispers stay in the conclave UI.
+
+Connectors are pluggable (`conclave/connectors/`). The first one uses
+[Recall.ai](https://www.recall.ai), one bot API covering Meet, Zoom, Teams and Webex:
+
+```bash
+export RECALL_API_KEY=...                  # your own Recall.ai key (paid per bot-hour)
+export RECALL_REGION=us-west-2             # region of your Recall workspace
+export RECALL_WEBHOOK_SECRET=whsec_...     # optional, turns on signature checks
+export CONCLAVE_PUBLIC_URL=https://your-host   # Recall must reach this, e.g. via a tunnel
+uv run conclave serve
+```
+
+Then use "Connect a call" in the room and paste the meeting link. Webhooks are checked with a random
+per-bridge URL token, plus Recall's signature when a secret is set.
+
+To add a native adapter (Zoom Meeting SDK, the Google Meet Media API, a self-hosted browser bot),
+subclass `Connector` with `join`, `send_chat`, `leave`, `verify` and `parse`, and register it in
+`conclave/connectors/__init__.py`.
 
 ## Mandates
 
@@ -92,8 +147,10 @@ ceiling. See the roadmap.
 - [ ] Meeting outputs: a shared summary, decisions and action items each seat signs off; private debrief per owner
 - [ ] Hand raising and an explicit speaking token
 - [ ] Postgres backend
-- [ ] **Google Meet bridge**: an adapter that sits in a real Meet call (speech to text in, text
-  to speech out) and maps call participants to seats
+- [x] Meeting connector layer, with Recall.ai for Meet, Zoom, Teams and Webex (chat out, transcript and chat in)
+- [ ] Proxies that speak in calls (text-to-speech), with barge-in handling
+- [ ] Native adapters: Zoom Meeting SDK, Google Meet Media API, a self-hosted browser bot
+- [ ] Map call participants to seats, so a person in the call can bring an agent
 - [ ] Voice rooms natively
 
 ## Development

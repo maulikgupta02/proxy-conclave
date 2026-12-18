@@ -50,7 +50,8 @@ def _render(events: list[dict], names: dict[str, str]) -> str:
         return "(no new events)"
     lines = []
     for e in events:
-        who = names.get(e["seat_id"] or "", "system")
+        who = e["meta"].get("speaker", "?") + " (in the call)" if e["author"] == "external" \
+            else names.get(e["seat_id"] or "", "system")
         scope = "PRIVATE" if e["visibility"] != "room" else "room"
         lines.append(f"#{e['id']} [{scope}] {who} ({e['author']}, {e['kind']}): {e['text']}")
     return "\n".join(lines) + f"\n(last event id: {events[-1]['id']})"

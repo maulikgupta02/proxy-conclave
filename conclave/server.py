@@ -1,17 +1,26 @@
+import asyncio
+import hmac
+import logging
 import os
+import secrets
 import time
+import uuid
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 
 from conclave import guard
-from conclave.models import Author, CreateRoom, Decide, JoinRoom, Kind, Mode, Role, Say, UpdateSeat
+from conclave.connectors import REGISTRY, Connector, ConnectorError, outbound_text
+from conclave.models import Author, CreateBridge, CreateRoom, Decide, JoinRoom, Kind, Mode, Role, Say, UpdateSeat
 from conclave.store import ROOM, Seat, Store
 
 WEB = Path(__file__).parent / "web"
+log = logging.getLogger("conclave")
+RELAYED = (Author.HUMAN, Author.PROXY)
 
 
 class Settings:
@@ -43,10 +52,33 @@ class Hub:
                     self.remove(event["room_id"], ws)
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None,
+               connectors: dict[str, Callable[[], Connector]] | None = None) -> FastAPI:
     settings = settings or Settings()
     store = Store(settings.db_path)
     hub = Hub()
+    factories = connectors if connectors is not None else REGISTRY
+    live: dict[str, Connector] = {}
+    background: set[asyncio.Task] = set()
+
+    def connector(provider: str) -> Connector:
+        if provider not in live:
+            if provider not in factories:
+                raise HTTPException(400, f"unknown provider {provider!r}; available: {sorted(factories)}")
+            try:
+                live[provider] = factories[provider]()
+            except ConnectorError as exc:
+                raise HTTPException(400, f"{provider} is not configured: {exc}") from exc
+        return live[provider]
+
+    async def relay(event: dict[str, Any]) -> None:
+        seat = next((s for s in await store.seats(event["room_id"]) if s.id == event["seat_id"]), None)
+        text = outbound_text(seat.name if seat else "someone", event["author"], event["text"])
+        for bridge in await store.active_bridges(event["room_id"]):
+            try:
+                await connector(bridge["provider"]).send_chat(bridge["external_id"], text)
+            except Exception:
+                log.exception("relay to bridge %s failed", bridge["id"])
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -60,6 +92,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def emit(*args: Any, **kwargs: Any) -> dict[str, Any]:
         event = await store.add_event(*args, **kwargs)
         await hub.publish(event)
+        if event["visibility"] == ROOM and event["kind"] == Kind.MESSAGE and event["author"] in RELAYED:
+            task = asyncio.create_task(relay(event))
+            background.add(task)
+            task.add_done_callback(background.discard)
         return event
 
     async def caller(authorization: str = Header(default="")) -> tuple[Seat, Role]:
@@ -202,6 +238,63 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await emit(seat.room_id, seat.id, Author.HUMAN, Kind.APPROVAL_DECISION, "approved", visibility=seat.id,
                    meta={"approval_id": approval_id, "approved": True})
         return {"status": "posted", "event": event}
+
+    @app.post("/bridges")
+    async def create_bridge(body: CreateBridge, who: tuple[Seat, Role] = Depends(caller)) -> dict[str, Any]:
+        seat, role = who
+        owner_only(role)
+        conn = connector(body.provider)
+        bridge_id, token = uuid.uuid4().hex[:12], secrets.token_urlsafe(24)
+        webhook = f"{settings.public_url}/connectors/{body.provider}/webhook/?bridge={bridge_id}&token={token}"
+        try:
+            external_id = await conn.join(body.meeting_url, f"conclave · {seat.name}", webhook)
+        except ConnectorError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        await store.add_bridge(seat.room_id, seat.id, body.provider, body.meeting_url, external_id, token, bridge_id)
+        await emit(seat.room_id, seat.id, Author.SYSTEM, Kind.NOTICE,
+                   f"{seat.name} connected a {body.provider} call bot. People in the call now appear here.")
+        return {"bridge_id": bridge_id, "external_id": external_id}
+
+    @app.get("/bridges")
+    async def list_bridges(who: tuple[Seat, Role] = Depends(caller)) -> list[dict[str, Any]]:
+        seat, _ = who
+        return [{k: b[k] for k in ("id", "provider", "meeting_url", "seat_id", "status")}
+                for b in await store.active_bridges(seat.room_id)]
+
+    @app.delete("/bridges/{bridge_id}")
+    async def end_bridge(bridge_id: str, who: tuple[Seat, Role] = Depends(caller)) -> dict[str, str]:
+        seat, role = who
+        owner_only(role)
+        bridge = await store.bridge(bridge_id)
+        if not bridge or bridge["seat_id"] != seat.id or bridge["status"] != "active":
+            raise HTTPException(404, "no active bridge of yours with that id")
+        await store.end_bridge(bridge_id)
+        try:
+            await connector(bridge["provider"]).leave(bridge["external_id"])
+        except Exception:
+            log.exception("leave failed for bridge %s", bridge_id)
+        await emit(seat.room_id, seat.id, Author.SYSTEM, Kind.NOTICE, f"{seat.name} disconnected the call bot.")
+        return {"status": "ended"}
+
+    @app.post("/connectors/{provider}/webhook/")
+    async def webhook(provider: str, request: Request, bridge: str = "", token: str = "") -> dict[str, str]:
+        row = await store.bridge(bridge) if bridge else None
+        if not row or row["provider"] != provider or not hmac.compare_digest(row["token"], token):
+            raise HTTPException(401, "bad bridge token")
+        if row["status"] != "active":
+            return {"status": "ignored"}
+        conn = connector(provider)
+        body = await request.body()
+        if not conn.verify({k.lower(): v for k, v in request.headers.items()}, body):
+            raise HTTPException(401, "bad signature")
+        try:
+            inbound = conn.parse(await request.json())
+        except ValueError:
+            raise HTTPException(400, "body is not JSON")
+        if inbound and inbound.external_id == row["external_id"]:
+            await emit(row["room_id"], None, Author.EXTERNAL, Kind.MESSAGE, inbound.text,
+                       meta={"speaker": inbound.speaker, "via": inbound.kind, "provider": provider})
+        return {"status": "ok"}
 
     @app.websocket("/ws")
     async def ws(socket: WebSocket, token: str = Query(...), after: int = 0) -> None:

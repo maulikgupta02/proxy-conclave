@@ -46,6 +46,17 @@ CREATE TABLE IF NOT EXISTS approvals (
     status TEXT NOT NULL DEFAULT 'pending',
     created_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS bridges (
+    id TEXT PRIMARY KEY,
+    room_id TEXT NOT NULL REFERENCES rooms(id),
+    seat_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    meeting_url TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    token TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at REAL NOT NULL
+);
 """
 
 ROOM = "room"
@@ -191,3 +202,27 @@ class Store:
             return None
         async with self.db.execute("SELECT * FROM approvals WHERE id = ?", (approval_id,)) as c:
             return dict(await c.fetchone())
+
+    async def add_bridge(self, room_id: str, seat_id: str, provider: str, meeting_url: str,
+                         external_id: str, token: str, bridge_id: str) -> None:
+        await self.db.execute(
+            "INSERT INTO bridges (id, room_id, seat_id, provider, meeting_url, external_id, token, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (bridge_id, room_id, seat_id, provider, meeting_url, external_id, token, time.time()),
+        )
+        await self.db.commit()
+
+    async def bridge(self, bridge_id: str) -> dict[str, Any] | None:
+        async with self.db.execute("SELECT * FROM bridges WHERE id = ?", (bridge_id,)) as cur:
+            row = await cur.fetchone()
+        return dict(row) if row else None
+
+    async def active_bridges(self, room_id: str) -> list[dict[str, Any]]:
+        async with self.db.execute(
+            "SELECT * FROM bridges WHERE room_id = ? AND status = 'active' ORDER BY created_at", (room_id,)
+        ) as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+    async def end_bridge(self, bridge_id: str) -> None:
+        await self.db.execute("UPDATE bridges SET status = 'ended' WHERE id = ?", (bridge_id,))
+        await self.db.commit()
